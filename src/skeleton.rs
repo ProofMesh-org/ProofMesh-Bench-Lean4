@@ -89,6 +89,28 @@ pub fn visible_lean_source(source: &str) -> Result<String, DomainError> {
             i += 1;
             continue;
         }
+        if i + 2 < bytes.len() && bytes[i] == b'\'' && bytes[i + 1] == b'"' && bytes[i + 2] == b'\''
+        {
+            out.extend_from_slice(&bytes[i..i + 3]);
+            i += 3;
+            continue;
+        }
+        if bytes[i] == b'"' {
+            out.push(b'"');
+            i += 1;
+            while i < bytes.len() {
+                let ch = bytes[i];
+                out.push(ch);
+                i += 1;
+                if ch == b'\\' && i < bytes.len() {
+                    out.push(bytes[i]);
+                    i += 1;
+                } else if ch == b'"' {
+                    break;
+                }
+            }
+            continue;
+        }
         if i + 1 < bytes.len() && bytes[i] == b'-' && bytes[i + 1] == b'-' {
             in_line_comment = true;
             out.extend_from_slice(b"  ");

@@ -202,3 +202,96 @@ fn replan_receipt_version_and_graph_edge_cases() {
     ];
     assert!(assemblable_set(&cyclic).is_empty());
 }
+
+#[test]
+fn hardening_string_literal_bypass_sorryax_scope_forged_source_imports_and_prefix() {
+    use bench_lean4::planning::VerifiedSource;
+
+    // 1. String literals containing "--" or "/-" must never mask sorry/admit/sorryAx.
+    for tricky_body in [
+        "by let _ := \"--\"; sorry",
+        "by let _ := \"/-\"; sorry; let _ := \"-/\"",
+        "by exact sorryAx _ false",
+        "by end ProofMesh",
+        "export Nat (add)",
+    ] {
+        let res = build_leaf_draft(&LeafDraftInput {
+            project_id: "alpha".into(),
+            work_id: "leaf-1".into(),
+            work_version: 1,
+            lease_epoch: 1,
+            request_id: "req-tricky".into(),
+            frozen_statement: "theorem t : True".into(),
+            imports: vec!["Init".into()],
+            proof_body: tricky_body.into(),
+            source: None,
+        });
+        assert!(res.is_err(), "expected rejection for: {tricky_body}");
+    }
+
+    // 2. admit in decomposition glue must be rejected.
+    let admit_skel = build_decomposition_draft(&DecompositionDraftInput {
+        project_id: "alpha".into(),
+        work_id: "thm-admit".into(),
+        work_version: 1,
+        lease_epoch: 1,
+        request_id: "req-admit".into(),
+        prefix: "gap".into(),
+        difficulty: "chore".into(),
+        imports: vec!["Init".into()],
+        skeleton_source:
+            "by\n  have h1 : True := by sorry\n  have h2 : True := by admit\n  exact h1\n".into(),
+        source: None,
+    });
+    assert!(admit_skel.is_err());
+
+    // 3. Forged VerifiedSource (invalid digest / version <= 0) is rejected.
+    let forged = VerifiedSource {
+        project_id: "alpha".into(),
+        work_id: "probe".into(),
+        delivery_id: "del-1".into(),
+        version: 0,
+        evidence_level: "numerical".into(),
+        content_sha256: "not-a-sha".into(),
+    };
+    assert!(build_leaf_draft(&LeafDraftInput {
+        project_id: "alpha".into(),
+        work_id: "leaf-forged".into(),
+        work_version: 1,
+        lease_epoch: 1,
+        request_id: "req-forged".into(),
+        frozen_statement: "theorem t : True".into(),
+        imports: vec!["Init".into()],
+        proof_body: "by trivial".into(),
+        source: Some(forged),
+    })
+    .is_err());
+
+    // 4. Invalid imports and non-Lean prefixes are rejected.
+    assert!(build_leaf_draft(&LeafDraftInput {
+        project_id: "alpha".into(),
+        work_id: "leaf-imp".into(),
+        work_version: 1,
+        lease_epoch: 1,
+        request_id: "req-imp".into(),
+        frozen_statement: "theorem t : True".into(),
+        imports: vec!["bad,module".into()],
+        proof_body: "by trivial".into(),
+        source: None,
+    })
+    .is_err());
+
+    assert!(build_decomposition_draft(&DecompositionDraftInput {
+        project_id: "alpha".into(),
+        work_id: "thm-prefix".into(),
+        work_version: 1,
+        lease_epoch: 1,
+        request_id: "req-prefix".into(),
+        prefix: "bad-prefix".into(),
+        difficulty: "chore".into(),
+        imports: vec!["Init".into()],
+        skeleton_source: "by\n  have h1 : True := by sorry\n  exact h1\n".into(),
+        source: None,
+    })
+    .is_err());
+}
