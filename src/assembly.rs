@@ -87,12 +87,12 @@ fn evaluate(nodes: &[AssemblyNode<'_>], current: impl Fn(&str) -> bool) -> BTree
         }
         let mut shared = BTreeSet::new();
         for child in &node.shared_children {
-            if !shared.insert(*child) {
-                return BTreeSet::new();
-            }
             let Some(&index) = ids.get(child) else {
                 return BTreeSet::new();
             };
+            if !shared.insert(index) {
+                return BTreeSet::new();
+            }
             if nodes[index].parent_node_id != Some(node.node_id) {
                 parents[index].push(i);
                 pending[i] += 1;

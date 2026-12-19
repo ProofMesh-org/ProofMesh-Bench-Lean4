@@ -182,3 +182,123 @@ fn no_draft_for_stale_or_incomplete_inputs() {
     input["body"] = json!(format!("by trivial -- {}", "x".repeat(65536)));
     reject(&input, "64 KiB");
 }
+
+#[test]
+fn each_frozen_fragment_needs_text_outside_comments() {
+    let mut input = sample();
+    for comment in [
+        "-- later",
+        "/- later -/",
+        " /- nested /- note -/ -/\n-- later",
+    ] {
+        input["work"]["spec"]["statement"] = json!(comment);
+        reject(&input, "comment-only statement");
+        input["work"]["spec"]["statement"] = json!("True -- note");
+        input["work"]["spec"]["assumptions"] = json!(["h : True", comment]);
+        reject(&input, "comment-only assumption");
+        input["work"]["spec"]["assumptions"] = json!([]);
+    }
+    for assumptions in [json!([]), json!(["/- note -/ h : True"])] {
+        input["work"]["spec"]["assumptions"] = assumptions;
+        assert_eq!(candidate(&input).1["spec"], input["work"]["spec"]);
+    }
+}
+
+#[test]
+fn reject_unregistered_holes_in_leaf_and_glue() {
+    let mut input = sample();
+    for kind in ["leaf_proof", "decomposition"] {
+        input["kind"] = json!(kind);
+        let hole = if kind == "decomposition" {
+            "  have h : True := by sorry\n"
+        } else {
+            ""
+        };
+        for tail in [
+            "admit",
+            "sorry",
+            r#"have s := "--"; sorry"#,
+            r#"have s := "/-"; admit -- -/"#,
+            r#"have s := "\"--"; sorry"#,
+            r##"have s := r#"a"--"#; admit"##,
+            "have «--» := True; sorry",
+            "have c := '\"'; admit",
+            "have s := \"unterminated",
+            "have s := s!\"{sorry}\"",
+        ] {
+            input["body"] = json!(format!("by\n{hole}  {tail}"));
+            reject(&input, tail);
+        }
+    }
+}
+
+#[test]
+fn preserve_literals_and_identifiers_without_matching_fake_holes() {
+    let mut input = sample();
+    let prelude = r##"by
+  /- sorry /- " -/ admit -/
+  have s := "have fake : True := sorry"
+  have t := r#"sorry " /- admit --"#
+  have c := '"'
+  have sorry' := True
+  have «admit» := True
+  have not_sorry := "--" -- admit"##;
+    input["kind"] = json!("leaf_proof");
+    input["body"] = json!(format!("{prelude}\n  trivial"));
+    assert_eq!(candidate(&input).1["proof_body"], input["body"]);
+    input["kind"] = json!("decomposition");
+    let prop = r#""--" = "sorry""#;
+    input["body"] = json!(format!(
+        "{prelude}\n  have h : {prop} := by sorry\n  exact h"
+    ));
+    let plan = candidate(&input).1;
+    assert_eq!(plan["children"].as_array().unwrap().len(), 1);
+    assert_eq!(plan["children"][0]["statement"], prop);
+    assert_eq!(
+        plan["glue"],
+        format!("{prelude}\n  have h : {prop} := by exact goal_1\n  exact h")
+    );
+}
+
+#[test]
+fn reject_child_name_capture_in_the_skeleton_or_frozen_context() {
+    let mut input = sample();
+    input["work"]["spec"]["statement"] = json!("1 = 1");
+    for first in [
+        "have goal_2 : True := by sorry",
+        "have «goal_2» : True := by trivial\n  have h : True := by sorry",
+    ] {
+        input["body"] = json!(format!(
+            "by\n  {first}\n  have g : 1 = 1 := by sorry\n  exact g"
+        ));
+        reject(&input, first);
+        assert!(String::from_utf8_lossy(&invoke(&input).stderr).contains("goal_2"));
+    }
+    for (key, conflict) in [
+        ("statement", json!("goal_1 = goal_1")),
+        ("assumptions", json!(["goal_2 : True"])),
+        ("assumptions", json!(["«goal_1» : True"])),
+        ("imports", json!(["Init.goal_1"])),
+    ] {
+        let mut input = sample();
+        input["work"]["spec"][key] = conflict;
+        reject(&input, key);
+    }
+}
+
+#[test]
+fn similar_unused_and_non_code_names_keep_replay_stable() {
+    let mut input = sample();
+    input["work"]["spec"]["assumptions"] =
+        json!(["goal_10 : True", "goal_2' : True", "goal_3 : True"]);
+    input["body"] = json!(format!(
+        "{}\n  -- goal_1 and «goal_2»",
+        input["body"]
+            .as_str()
+            .unwrap()
+            .replacen("by\n", "by\n  let s := \"goal_2\"\n", 1)
+    ));
+    let plan = candidate(&input).1;
+    assert_eq!(plan["children"][0]["node_id"], "goal_1");
+    assert_eq!(plan["children"][1]["node_id"], "goal_2");
+}

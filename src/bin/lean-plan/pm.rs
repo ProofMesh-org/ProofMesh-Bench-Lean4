@@ -1,6 +1,6 @@
 //! Typed projections of the PM v4 GET-work, claim and GET-delivery responses.
 //! Host owns authorization, time, lease validity and idempotency.
-use bench_lean4::skeleton::{check_scoped_fragment, validate_module_names};
+use bench_lean4::skeleton::{check_scoped_fragment, validate_module_names, visible_lean_source};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -15,6 +15,12 @@ pub struct Spec {
     pub imports: Vec<String>,
     statement: String,
     assumptions: Vec<String>,
+}
+
+impl Spec {
+    pub fn context(&self) -> impl Iterator<Item = &str> {
+        std::iter::once(self.statement.as_str()).chain(self.assumptions.iter().map(String::as_str))
+    }
 }
 
 #[derive(Deserialize, Serialize, PartialEq)]
@@ -100,6 +106,10 @@ fn id(s: &str) -> bool {
 pub fn fragment(s: &str, label: &str) -> Result<(), String> {
     if s.contains('\0') {
         return Err(format!("NUL in {label}"));
+    }
+    let visible = visible_lean_source(s).map_err(|e| format!("{label}: {e:?}"))?;
+    if visible.trim().is_empty() {
+        return Err(format!("{label} requires Lean text outside comments"));
     }
     check_scoped_fragment(s, label, false).map_err(|e| format!("{e:?}"))
 }
