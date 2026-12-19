@@ -15,10 +15,10 @@ const H0: [u32; 8] = [
     0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
 ];
 
-fn compress(state: &mut [u32; 8], block: &[u8]) {
+fn compress(state: &mut [u32; 8], block: &[u8; 64]) {
     let mut w = [0u32; 64];
-    for (i, chunk) in block.chunks_exact(4).enumerate() {
-        w[i] = u32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+    for (i, chunk) in block.as_chunks::<4>().0.iter().enumerate() {
+        w[i] = u32::from_be_bytes(*chunk);
     }
     for i in 16..64 {
         let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
@@ -62,17 +62,16 @@ fn compress(state: &mut [u32; 8], block: &[u8]) {
 pub fn sha256_hex(data: &[u8]) -> String {
     let mut state = H0;
     let bit_len = (data.len() as u64).wrapping_mul(8);
-    let mut chunks = data.chunks_exact(64);
-    for block in chunks.by_ref() {
+    let (blocks, rem) = data.as_chunks::<64>();
+    for block in blocks {
         compress(&mut state, block);
     }
-    let rem = chunks.remainder();
     let mut pad = [0u8; 128];
     pad[..rem.len()].copy_from_slice(rem);
     pad[rem.len()] = 0x80;
     let total = if rem.len() < 56 { 64 } else { 128 };
     pad[total - 8..total].copy_from_slice(&bit_len.to_be_bytes());
-    for block in pad[..total].chunks_exact(64) {
+    for block in pad[..total].as_chunks::<64>().0 {
         compress(&mut state, block);
     }
 
