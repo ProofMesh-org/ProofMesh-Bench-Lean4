@@ -50,10 +50,14 @@ pub fn assemblable_set(nodes: &[AssemblyNode<'_>]) -> BTreeSet<String> {
             pending[index] += 1;
             has_children[index] = true;
         }
+        let mut shared = BTreeSet::new();
         for child in &node.shared_children {
             let Some(&index) = ids.get(child) else {
                 return BTreeSet::new();
             };
+            if !shared.insert(index) {
+                return BTreeSet::new();
+            }
             if nodes[index].parent_node_id != Some(node.node_id) {
                 parents[index].push(i);
                 pending[i] += 1;
