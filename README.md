@@ -39,6 +39,8 @@ jq '.kind="leaf_proof" | .body="by decide" | .request_id="leaf1"' examples/plan.
 
 `config_sha256` 对按 `imports`、`statement`、`assumptions` 顺序紧凑序列化的 JSON 计算。数组顺序保留。`input_fingerprint` 为 `sha256:` 加原交付正文摘要。`content` 是 UTF-8 JSON 字符串，最多 64 KiB。`plan_sha256` 对移除该字段后、按对象键排序的紧凑 JSON 计算，涵盖项目、目标工作及版本、来源、冻结输入和候选文本。三个摘要都使用 SHA-256，小写十六进制，不另加换行。
 
+`lean-plan` 会检查叶子和展开后的胶水中是否残留独立的 `sorry` 或 `admit`。它会跳过注释、普通字符串、原始字符串、字符和带引号的标识符。插值字符串可能包含表达式，暂不支持。此检查无法判断战术产生的子目标是否全部解决，仍需交给 Lean 检查。
+
 ## 多层装配和重规划
 
 单个、已选定的快照可直接使用 `assemblable_set`。如果允许重规划，在选定各节点的证明体或胶水后，改用 `assemblable_for_plan(nodes, current, &body_revisions)`。规划者持久化单调递增的 `generation` 和草案的 `plan_sha256`。即使退回相同文本也应递增代次。调用方记录每份结果生成时的两个值，不得在读取旧结果时改写为当前版本。

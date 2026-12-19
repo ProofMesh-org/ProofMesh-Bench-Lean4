@@ -203,3 +203,59 @@ fn each_frozen_fragment_needs_text_outside_comments() {
         assert_eq!(candidate(&input).1["spec"], input["work"]["spec"]);
     }
 }
+
+#[test]
+fn reject_unregistered_holes_in_leaf_and_glue() {
+    let mut input = sample();
+    for kind in ["leaf_proof", "decomposition"] {
+        input["kind"] = json!(kind);
+        let hole = if kind == "decomposition" {
+            "  have h : True := by sorry\n"
+        } else {
+            ""
+        };
+        for tail in [
+            "admit",
+            "sorry",
+            r#"have s := "--"; sorry"#,
+            r#"have s := "/-"; admit -- -/"#,
+            r#"have s := "\"--"; sorry"#,
+            r##"have s := r#"a"--"#; admit"##,
+            "have «--» := True; sorry",
+            "have c := '\"'; admit",
+            "have s := \"unterminated",
+            "have s := s!\"{sorry}\"",
+        ] {
+            input["body"] = json!(format!("by\n{hole}  {tail}"));
+            reject(&input, tail);
+        }
+    }
+}
+
+#[test]
+fn preserve_literals_and_identifiers_without_matching_fake_holes() {
+    let mut input = sample();
+    let prelude = r##"by
+  /- sorry /- " -/ admit -/
+  have s := "have fake : True := sorry"
+  have t := r#"sorry " /- admit --"#
+  have c := '"'
+  have sorry' := True
+  have «admit» := True
+  have not_sorry := "--" -- admit"##;
+    input["kind"] = json!("leaf_proof");
+    input["body"] = json!(format!("{prelude}\n  trivial"));
+    assert_eq!(candidate(&input).1["proof_body"], input["body"]);
+    input["kind"] = json!("decomposition");
+    let prop = r#""--" = "sorry""#;
+    input["body"] = json!(format!(
+        "{prelude}\n  have h : {prop} := by sorry\n  exact h"
+    ));
+    let plan = candidate(&input).1;
+    assert_eq!(plan["children"].as_array().unwrap().len(), 1);
+    assert_eq!(plan["children"][0]["statement"], prop);
+    assert_eq!(
+        plan["glue"],
+        format!("{prelude}\n  have h : {prop} := by exact goal_1\n  exact h")
+    );
+}

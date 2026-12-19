@@ -2,7 +2,7 @@
 mod pm;
 use bench_lean4::{
     assembly::{assemblable_set, AssemblyNode},
-    skeleton::{expand_skeleton, visible_lean_source},
+    skeleton::{check_candidate_body, expand_plan_skeleton},
 };
 use pm::{digest, Input, Kind};
 use serde_json::{json, Value};
@@ -20,18 +20,11 @@ fn plan(input: Input) -> Result<Value, String> {
     });
     match input.kind {
         Kind::LeafProof => {
-            let visible = visible_lean_source(&input.body).map_err(|e| format!("{e:?}"))?;
-            if visible.trim().is_empty()
-                || visible
-                    .split(|c: char| !c.is_alphanumeric() && c != '_')
-                    .any(|word| matches!(word, "sorry" | "admit"))
-            {
-                return Err("leaf_proof requires a candidate without holes".into());
-            }
+            check_candidate_body(&input.body).map_err(|e| format!("{e:?}"))?;
             draft["proof_body"] = json!(input.body);
         }
         Kind::Decomposition => {
-            let expanded = expand_skeleton(&input.body, "chore", &w.spec.imports, "goal")
+            let expanded = expand_plan_skeleton(&input.body, &w.spec.imports, "goal")
                 .map_err(|e| format!("{e:?}"))?;
             let mut graph = vec![AssemblyNode {
                 node_id: "root",
