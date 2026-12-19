@@ -6,7 +6,9 @@
 
 use crate::assembly::{assemblable_set, AssemblyNode};
 use crate::sha256::{is_valid_sha256_hex, sha256_hex};
-use crate::skeleton::{expand_skeleton, visible_lean_source};
+use crate::skeleton::{
+    check_scoped_fragment, expand_skeleton, validate_module_names, visible_lean_source,
+};
 use crate::{ChildNodeSpec, DomainError};
 
 /// Maximum delivery body bytes accepted by ProofMesh `/api/v4/projects`.
@@ -107,6 +109,15 @@ fn valid_id(s: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || b"-_:.".contains(&c))
 }
 
+fn is_valid_lean_prefix(prefix: &str) -> bool {
+    let bytes = prefix.as_bytes();
+    (1..=64).contains(&bytes.len())
+        && (bytes[0].is_ascii_alphabetic() || bytes[0] == b'_')
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || *b == b'_')
+}
+
 fn json_escape(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 2);
     out.push('"');
@@ -192,6 +203,16 @@ pub fn verify_source(
             expected.expected_content_sha256, computed
         )));
     }
+    if !valid_id(&delivery.work_id) {
+        return Err(DomainError::BadRequest(
+            "source delivery work_id is invalid".into(),
+        ));
+    }
+    if !valid_id(&delivery.verification_status) {
+        return Err(DomainError::BadRequest(
+            "source delivery verification_status is invalid".into(),
+        ));
+    }
     if !valid_id(&delivery.evidence_level) {
         return Err(DomainError::BadRequest(
             "source delivery evidence_level is invalid".into(),
@@ -226,6 +247,17 @@ fn validate_work_envelope(
         ));
     }
     if let Some(src) = source {
+        if !valid_id(&src.project_id)
+            || !valid_id(&src.work_id)
+            || !valid_id(&src.delivery_id)
+            || !valid_id(&src.evidence_level)
+            || src.version <= 0
+            || !is_valid_sha256_hex(&src.content_sha256)
+        {
+            return Err(DomainError::BadRequest(
+                "verified source contains invalid metadata or digest".into(),
+            ));
+        }
         if src.project_id != project_id {
             return Err(DomainError::BadRequest(
                 "verified source belongs to a different project".into(),
@@ -248,15 +280,24 @@ pub fn build_decomposition_draft(
         &input.request_id,
         input.source.as_ref(),
     )?;
-    if !valid_id(&input.prefix) {
-        return Err(DomainError::BadRequest("invalid skeleton prefix".into()));
+    if !is_valid_lean_prefix(&input.prefix) {
+        return Err(DomainError::BadRequest(
+            "skeleton prefix must be a valid Lean identifier".into(),
+        ));
     }
+    let imports = validate_module_names(&input.imports)?;
     let expanded = expand_skeleton(
         &input.skeleton_source,
         &input.difficulty,
-        &input.imports,
+        &imports,
         &input.prefix,
     )?;
+    if contains_placeholder_token(&expanded.glue)? {
+        return Err(DomainError::BadRequest(
+            "decomposition glue must not contain sorry, admit, or sorryAx".into(),
+        ));
+    }
+    check_scoped_fragment(&expanded.glue, "glue_proof", false)?;
 
     // Verify graph invariants: root cannot assemble while any child is OPEN,
     // and becomes assemblable once every child is VERIFIED.
@@ -373,11 +414,12 @@ fn contains_placeholder_token(source: &str) -> Result<bool, DomainError> {
     let visible = visible_lean_source(source)?;
     Ok(visible
         .split(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '\'' | '!' | '?')))
-        .any(|tok| matches!(tok, "sorry" | "admit")))
+        .any(|tok| matches!(tok, "sorry" | "admit" | "sorryAx")))
 }
 
-/// Builds a deterministic `leaf_proof` candidate draft. Rejects `sorry`/`admit`
-/// placeholders and always leaves `verification_status` as `unverified`.
+/// Builds a deterministic `leaf_proof` candidate draft. Rejects `sorry`/`admit`/
+/// `sorryAx` placeholders and scope escapes, and always leaves
+/// `verification_status` as `unverified`.
 pub fn build_leaf_draft(input: &LeafDraftInput) -> Result<DeliveryDraft, DomainError> {
     validate_work_envelope(
         &input.project_id,
@@ -387,14 +429,16 @@ pub fn build_leaf_draft(input: &LeafDraftInput) -> Result<DeliveryDraft, DomainE
         &input.request_id,
         input.source.as_ref(),
     )?;
+    let imports = validate_module_names(&input.imports)?;
     if input.frozen_statement.trim().is_empty() || input.proof_body.trim().is_empty() {
         return Err(DomainError::BadRequest(
             "frozen_statement and proof_body must be non-empty".into(),
         ));
     }
+    check_scoped_fragment(&input.proof_body, "proof_body", false)?;
     if contains_placeholder_token(&input.proof_body)? {
         return Err(DomainError::BadRequest(
-            "leaf proof candidate must not contain sorry or admit".into(),
+            "leaf proof candidate must not contain sorry, admit, or sorryAx".into(),
         ));
     }
     let source_json = match &input.source {
@@ -410,7 +454,7 @@ pub fn build_leaf_draft(input: &LeafDraftInput) -> Result<DeliveryDraft, DomainE
     let content = format!(
         "{{\"frozen_statement\":{},\"imports\":{},\"kind\":\"leaf_proof\",\"proof_body\":{},\"source\":{},\"verification_status\":\"unverified\",\"work_version\":{}}}\n",
         json_escape(&input.frozen_statement),
-        json_string_array(&input.imports),
+        json_string_array(&imports),
         json_escape(&input.proof_body),
         source_json,
         input.work_version,
@@ -423,7 +467,7 @@ pub fn build_leaf_draft(input: &LeafDraftInput) -> Result<DeliveryDraft, DomainE
     let config_seed = format!(
         "{}\n---\n{}",
         input.frozen_statement,
-        input.imports.join(",")
+        json_string_array(&imports)
     );
     let config_sha256 = sha256_hex(config_seed.as_bytes());
     let input_fingerprint = match &input.source {
