@@ -141,9 +141,7 @@ pub fn verify_source(
     delivery: &SourceDelivery,
     expected: &SourceRef,
 ) -> Result<VerifiedSource, DomainError> {
-    if !valid_id(&expected.project_id)
-        || !valid_id(&expected.delivery_id)
-        || expected.version <= 0
+    if !valid_id(&expected.project_id) || !valid_id(&expected.delivery_id) || expected.version <= 0
     {
         return Err(DomainError::BadRequest("invalid source reference".into()));
     }
@@ -195,7 +193,9 @@ pub fn verify_source(
         )));
     }
     if !valid_id(&delivery.evidence_level) {
-        return Err(DomainError::BadRequest("source delivery evidence_level is invalid".into()));
+        return Err(DomainError::BadRequest(
+            "source delivery evidence_level is invalid".into(),
+        ));
     }
     Ok(VerifiedSource {
         project_id: delivery.project_id.clone(),
@@ -221,7 +221,9 @@ fn validate_work_envelope(
         ));
     }
     if work_version <= 0 || lease_epoch <= 0 {
-        return Err(DomainError::BadRequest("work_version and lease_epoch must be positive".into()));
+        return Err(DomainError::BadRequest(
+            "work_version and lease_epoch must be positive".into(),
+        ));
     }
     if let Some(src) = source {
         if src.project_id != project_id {
@@ -418,7 +420,11 @@ pub fn build_leaf_draft(input: &LeafDraftInput) -> Result<DeliveryDraft, DomainE
             "leaf proof draft exceeds 64 KiB delivery content limit".into(),
         ));
     }
-    let config_seed = format!("{}\n---\n{}", input.frozen_statement, input.imports.join(","));
+    let config_seed = format!(
+        "{}\n---\n{}",
+        input.frozen_statement,
+        input.imports.join(",")
+    );
     let config_sha256 = sha256_hex(config_seed.as_bytes());
     let input_fingerprint = match &input.source {
         Some(src) => format!("sha256:{}", src.content_sha256),

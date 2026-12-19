@@ -106,7 +106,9 @@ by
     assert_eq!(draft.children[1].node_id, "sample_gap_2");
     assert!(draft.content.ends_with('\n'));
     assert!(draft.content.contains("\"evidence_level\":\"numerical\""));
-    assert!(draft.content.contains("\"verification_status\":\"unverified\""));
+    assert!(draft
+        .content
+        .contains("\"verification_status\":\"unverified\""));
     assert_eq!(draft.content_sha256, sha256_hex(draft.content.as_bytes()));
 
     // Deterministic replay produces byte-identical content; 1-byte mutation conflicts.
