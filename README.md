@@ -18,3 +18,23 @@ cargo test --locked
 ## 协作
 
 使用 Rust 1.88+，建议在 Linux 运行。参见[主仓架构提案](https://github.com/ProofMesh-org/ProofMesh/issues/885)和[本仓首期任务](https://github.com/ProofMesh-org/ProofMesh-Bench-Lean4/issues/1)。开发变更请基于 `dev`，稳定基线保留在 `main`。
+
+## 从已接受的 PM 报告规划候选
+
+`lean-plan` 从标准输入读取一份 JSON（最多 2 MiB）。成功时标准输出是可直接交给 PM 的交付请求。失败时只向标准错误说明问题并以状态 1 退出。
+
+```sh
+cargo build --locked --bin lean-plan
+target/debug/lean-plan < examples/plan.json | jq '.content | fromjson'
+jq '.kind="leaf_proof" | .body="by decide" | .request_id="leaf1"' examples/plan.json \
+  | target/debug/lean-plan | jq '.content | fromjson'
+```
+
+样例使用 ProofMesh `c2bb59d` 的 `bench-725-report.json` 正文和合成的 PM 字段。样本间距仅用于演示，报告的负结果与未解决的数学缺口仍然保留。
+
+1. 调用方用原成员身份从 `/api/v4/projects/{p}` 取得 `POST /work/{w}/claim` 的回执，作为 `lease`。读取同轮 `GET /work/{w}` 作为 `work`，也可用紧邻本次认领的 OPEN 快照。必须有规划者明确提供的 `spec`，包含有序导入数组 `imports`、命题字符串 `statement` 和共享前置字符串数组 `assumptions`。没有假设时显式传空数组。
+2. 按 `work.source.delivery_id` 在同一项目请求 `GET /deliveries/{id}`，将完整响应作为 `delivery`。本进程不联网，无法证明响应的出处。调用方须从 PM 实际回查，禁止使用提交回执或“最新交付”代替。入口核对锁定的清单、项目、工作、版本、复核者、接受状态、证据声明和正文摘要。原文按 UTF-8 计算，保留末尾换行。
+3. 附加 `kind`、`body` 和 `request_id`。叶子候选使用 `leaf_proof` 与显式证明项。拆解候选使用 `decomposition` 与带命名孔的骨架。所有子目标继承同一份冻结前置，初始为 OPEN。报告只供参考，任何候选都需要后续独立检查。
+4. 调用方保存输出并提交到同一项目的 `POST /work/{w}/deliveries`。PM 负责检查实际持租人和过期时间并执行幂等写入。重试须原样重放相同请求。两种示例分别在独立流程中试用，一次认领只能交付一次。这里只输出 `proposal`，不创建子工作，不对编译、证明或证书作结论。
+
+`config_sha256` 对按 `imports`、`statement`、`assumptions` 顺序紧凑序列化的 JSON 计算。数组顺序保留。`input_fingerprint` 为 `sha256:` 加原交付正文摘要。`content` 是 UTF-8 JSON 字符串，最多 64 KiB。`plan_sha256` 对移除该字段后、按对象键排序的紧凑 JSON 计算，涵盖项目、目标工作及版本、来源、冻结输入和候选文本。三个摘要都使用 SHA-256，小写十六进制，不另加换行。

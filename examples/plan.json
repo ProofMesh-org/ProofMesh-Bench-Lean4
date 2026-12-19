@@ -1,0 +1,88 @@
+{
+  "work": {
+    "project_id": "alpha",
+    "work_id": "theorem",
+    "work_version": 1,
+    "bench_id": "lean4-proof",
+    "manifest_version": "0.1.0",
+    "lease_epoch": 1,
+    "holder_id": "Ada",
+    "expires_at": "2026-12-20T12:00:00+00:00",
+    "status": "LEASED",
+    "kind": "theorem_node",
+    "verification_status": "unverified",
+    "manifest": {
+      "schema_version": 1,
+      "bench_id": "lean4-proof",
+      "display_name": "Lean 4 证明研究台",
+      "version": "0.1.0",
+      "work_kinds": {
+        "theorem_node": {
+          "label": "theorem_node"
+        }
+      },
+      "delivery_kinds": {
+        "leaf_proof": {
+          "auto_verify_capability": "lean4:l1",
+          "auto_accept_on_verify_pass": false
+        },
+        "decomposition": {
+          "auto_verify_capability": "lean4:l1-glue",
+          "auto_accept_on_verify_pass": false
+        }
+      }
+    },
+    "spec": {
+      "imports": [
+        "Init"
+      ],
+      "statement": "((1000 : Nat) + 2 = 1002) ∧ ((1004 : Nat) + 2 = 1006)",
+      "assumptions": []
+    },
+    "source": {
+      "project_id": "alpha",
+      "work_id": "probe",
+      "delivery_id": "sample-725",
+      "version": 1,
+      "content_sha256": "9c846cfe9838ba1c04a3791244a5c127b7b07f12963d24c2bb188cb9bca7ad31",
+      "evidence_level": "numerical",
+      "verification_status": "unverified",
+      "review_status": "accepted",
+      "reviewer_id": "Plan"
+    }
+  },
+  "lease": {
+    "project_id": "alpha",
+    "work_id": "theorem",
+    "work_version": 1,
+    "bench_id": "lean4-proof",
+    "manifest_version": "0.1.0",
+    "lease_epoch": 1,
+    "holder_id": "Ada",
+    "expires_at": "2026-12-20T12:00:00+00:00"
+  },
+  "delivery": {
+    "project_id": "alpha",
+    "work_id": "probe",
+    "delivery_id": "sample-725",
+    "version": 1,
+    "content_sha256": "9c846cfe9838ba1c04a3791244a5c127b7b07f12963d24c2bb188cb9bca7ad31",
+    "evidence_level": "numerical",
+    "verification_status": "unverified",
+    "review_status": "accepted",
+    "reviewer_id": "Plan",
+    "bench_id": "parity-725",
+    "manifest_version": "0.1.0",
+    "author_id": "Author",
+    "request_id": "r1",
+    "lease_epoch": 1,
+    "kind": "probe_report",
+    "input_fingerprint": "sha256:820f66619a2f0fdf94a934d4c3fd8c2aa7caa6f56d21c855d893798a18db3ad3",
+    "config_sha256": "820f66619a2f0fdf94a934d4c3fd8c2aa7caa6f56d21c855d893798a18db3ad3",
+    "review_note": "Sample inspected",
+    "content": "{\n  \"candidate_id\": \"goldbach-reflection-mobius-small\",\n  \"config_sha256\": \"820f66619a2f0fdf94a934d4c3fd8c2aa7caa6f56d21c855d893798a18db3ad3\",\n  \"control_precondition_match\": true,\n  \"deduction\": \"No proven implication from this finite statistic to the frozen simultaneous-peak integral.\",\n  \"missing_inputs\": [\n    \"Uniform analytic estimate with constants\",\n    \"Lean-checked implication to the frozen node\"\n  ],\n  \"proof_status\": \"numerical\",\n  \"report_sha256\": \"8e75d81f666469bf9bef0a2d605094e681310cce349cfc5ee815964553a58890\",\n  \"rough_control_verdict\": \"negative_finding\",\n  \"samples\": [\n    1000,\n    1002,\n    1004,\n    1006\n  ],\n  \"source_sha256\": \"056111cea3e286891f7be1a2501abb237bff4ecbd34ed35f87d9081938fbea06\",\n  \"split\": \"explore\"\n}\n"
+  },
+  "kind": "decomposition",
+  "request_id": "spacing1",
+  "body": "by\n  have first : (1000 : Nat) + 2 = 1002 := by sorry\n  have last : (1004 : Nat) + 2 = 1006 := by sorry\n  exact ⟨first, last⟩"
+}
