@@ -182,3 +182,24 @@ fn no_draft_for_stale_or_incomplete_inputs() {
     input["body"] = json!(format!("by trivial -- {}", "x".repeat(65536)));
     reject(&input, "64 KiB");
 }
+
+#[test]
+fn each_frozen_fragment_needs_text_outside_comments() {
+    let mut input = sample();
+    for comment in [
+        "-- later",
+        "/- later -/",
+        " /- nested /- note -/ -/\n-- later",
+    ] {
+        input["work"]["spec"]["statement"] = json!(comment);
+        reject(&input, "comment-only statement");
+        input["work"]["spec"]["statement"] = json!("True -- note");
+        input["work"]["spec"]["assumptions"] = json!(["h : True", comment]);
+        reject(&input, "comment-only assumption");
+        input["work"]["spec"]["assumptions"] = json!([]);
+    }
+    for assumptions in [json!([]), json!(["/- note -/ h : True"])] {
+        input["work"]["spec"]["assumptions"] = assumptions;
+        assert_eq!(candidate(&input).1["spec"], input["work"]["spec"]);
+    }
+}
