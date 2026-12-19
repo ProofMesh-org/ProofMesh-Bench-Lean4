@@ -24,7 +24,7 @@ fn plan(input: Input) -> Result<Value, String> {
             draft["proof_body"] = json!(input.body);
         }
         Kind::Decomposition => {
-            let expanded = expand_plan_skeleton(&input.body, &w.spec.imports, "goal")
+            let expanded = expand_plan_skeleton(&input.body, &w.spec.imports, w.spec.context())
                 .map_err(|e| format!("{e:?}"))?;
             let mut graph = vec![AssemblyNode {
                 node_id: "root",

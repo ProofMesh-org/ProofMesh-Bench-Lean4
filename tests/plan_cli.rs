@@ -259,3 +259,46 @@ fn preserve_literals_and_identifiers_without_matching_fake_holes() {
         format!("{prelude}\n  have h : {prop} := by exact goal_1\n  exact h")
     );
 }
+
+#[test]
+fn reject_child_name_capture_in_the_skeleton_or_frozen_context() {
+    let mut input = sample();
+    input["work"]["spec"]["statement"] = json!("1 = 1");
+    for first in [
+        "have goal_2 : True := by sorry",
+        "have «goal_2» : True := by trivial\n  have h : True := by sorry",
+    ] {
+        input["body"] = json!(format!(
+            "by\n  {first}\n  have g : 1 = 1 := by sorry\n  exact g"
+        ));
+        reject(&input, first);
+        assert!(String::from_utf8_lossy(&invoke(&input).stderr).contains("goal_2"));
+    }
+    for (key, conflict) in [
+        ("statement", json!("goal_1 = goal_1")),
+        ("assumptions", json!(["goal_2 : True"])),
+        ("assumptions", json!(["«goal_1» : True"])),
+        ("imports", json!(["Init.goal_1"])),
+    ] {
+        let mut input = sample();
+        input["work"]["spec"][key] = conflict;
+        reject(&input, key);
+    }
+}
+
+#[test]
+fn similar_unused_and_non_code_names_keep_replay_stable() {
+    let mut input = sample();
+    input["work"]["spec"]["assumptions"] =
+        json!(["goal_10 : True", "goal_2' : True", "goal_3 : True"]);
+    input["body"] = json!(format!(
+        "{}\n  -- goal_1 and «goal_2»",
+        input["body"]
+            .as_str()
+            .unwrap()
+            .replacen("by\n", "by\n  let s := \"goal_2\"\n", 1)
+    ));
+    let plan = candidate(&input).1;
+    assert_eq!(plan["children"][0]["node_id"], "goal_1");
+    assert_eq!(plan["children"][1]["node_id"], "goal_2");
+}

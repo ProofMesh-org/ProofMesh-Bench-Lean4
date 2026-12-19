@@ -17,6 +17,12 @@ pub struct Spec {
     assumptions: Vec<String>,
 }
 
+impl Spec {
+    pub fn context(&self) -> impl Iterator<Item = &str> {
+        std::iter::once(self.statement.as_str()).chain(self.assumptions.iter().map(String::as_str))
+    }
+}
+
 #[derive(Deserialize, Serialize, PartialEq)]
 pub struct Source {
     project_id: String,

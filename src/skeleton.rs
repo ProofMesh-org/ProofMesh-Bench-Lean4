@@ -105,12 +105,14 @@ fn literal_len(text: &str, previous: Option<char>) -> Result<usize, DomainError>
 
 /// Comments are spaces in both views. The code view also replaces literal
 /// bytes by non-whitespace so quotes cannot create fake holes or empty terms.
-struct LeanSource {
+struct LeanSource<'a> {
+    quoted_names: Vec<&'a str>,
     visible: String,
     code: String,
 }
 
-fn scan(source: &str) -> Result<LeanSource, DomainError> {
+fn scan(source: &str) -> Result<LeanSource<'_>, DomainError> {
+    let mut quoted_names = Vec::new();
     let bytes = source.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut literals = Vec::new();
@@ -165,6 +167,9 @@ fn scan(source: &str) -> Result<LeanSource, DomainError> {
         }
         let len = literal_len(&source[i..], source[..i].chars().next_back())?;
         if len > 0 {
+            if source[i..].starts_with('«') {
+                quoted_names.push(&source[i + '«'.len_utf8()..i + len - '»'.len_utf8()]);
+            }
             literals.push(i..i + len);
             out.extend_from_slice(&bytes[i..i + len]);
             i += len;
@@ -189,7 +194,11 @@ fn scan(source: &str) -> Result<LeanSource, DomainError> {
         }
     }
     let code = String::from_utf8(out).expect("literals replaced at UTF-8 boundaries");
-    Ok(LeanSource { visible, code })
+    Ok(LeanSource {
+        visible,
+        code,
+        quoted_names,
+    })
 }
 
 /// Check only explicit placeholder keywords, without claiming elaboration.
@@ -370,12 +379,34 @@ pub fn expand_skeleton(
 
 /// The CLI accepts literals, but only named holes may remain before expansion.
 /// Preserve the older strict expand_skeleton contract for existing callers.
-pub fn expand_plan_skeleton(
-    skeleton_proof: &str,
-    imports: &[String],
-    id_prefix: &str,
+pub fn expand_plan_skeleton<'a>(
+    skeleton_proof: &'a str,
+    imports: &'a [String],
+    frozen_context: impl IntoIterator<Item = &'a str>,
 ) -> Result<ExpandedSkeleton, DomainError> {
-    let expanded = expand(skeleton_proof, "chore", imports, id_prefix, true)?;
+    let expanded = expand(skeleton_proof, "chore", imports, "goal", true)?;
+    // Inspect the original text, before the generated references appear.
+    // Reject only names we actually generated, keeping existing IDs stable.
+    let names: BTreeSet<_> = expanded
+        .children
+        .iter()
+        .map(|c| c.node_id.as_str())
+        .collect();
+    for fragment in std::iter::once(skeleton_proof)
+        .chain(imports.iter().map(String::as_str))
+        .chain(frozen_context)
+    {
+        let source = scan(fragment)?;
+        let mut identifiers = source
+            .code
+            .split(|ch| !is_ident_continue(ch))
+            .chain(source.quoted_names);
+        if let Some(name) = identifiers.find(|word| names.contains(word)) {
+            return Err(DomainError::BadRequest(format!(
+                "generated child name {name} already occurs in skeleton or frozen context"
+            )));
+        }
+    }
     check_candidate_body(&expanded.glue)?;
     Ok(expanded)
 }
