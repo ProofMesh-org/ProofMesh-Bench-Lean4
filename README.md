@@ -38,3 +38,9 @@ jq '.kind="leaf_proof" | .body="by decide" | .request_id="leaf1"' examples/plan.
 4. 调用方保存输出并提交到同一项目的 `POST /work/{w}/deliveries`。PM 负责检查实际持租人和过期时间并执行幂等写入。重试须原样重放相同请求。两种示例分别在独立流程中试用，一次认领只能交付一次。这里只输出 `proposal`，不创建子工作，不对编译、证明或证书作结论。
 
 `config_sha256` 对按 `imports`、`statement`、`assumptions` 顺序紧凑序列化的 JSON 计算。数组顺序保留。`input_fingerprint` 为 `sha256:` 加原交付正文摘要。`content` 是 UTF-8 JSON 字符串，最多 64 KiB。`plan_sha256` 对移除该字段后、按对象键排序的紧凑 JSON 计算，涵盖项目、目标工作及版本、来源、冻结输入和候选文本。三个摘要都使用 SHA-256，小写十六进制，不另加换行。
+
+## 多层装配和重规划
+
+单个、已选定的快照可直接使用 `assemblable_set`。如果允许重规划，在选定各节点的证明体或胶水后，改用 `assemblable_for_plan(nodes, current, &body_revisions)`。规划者持久化单调递增的 `generation` 和草案的 `plan_sha256`。即使退回相同文本也应递增代次。调用方记录每份结果生成时的两个值，不得在读取旧结果时改写为当前版本。
+
+必要子项 OPEN、缺少胶水、来源版本不符都会阻塞依赖它的父节点。缺边、重复节点、重复依赖或环会让整个快照失效。可拼装集合只用于规划下一步，不授权写回，也不证明根节点正确。

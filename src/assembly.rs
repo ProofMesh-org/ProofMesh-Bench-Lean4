@@ -10,6 +10,34 @@ pub struct AssemblyNode<'a> {
     pub has_assembly_body: bool,
 }
 
+/// A planner increments the generation on every replan, even if the draft
+/// happens to revert to an earlier digest. This is independent of a PM lease.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PlanRevision<'a> {
+    pub generation: u64,
+    pub plan_sha256: &'a str,
+}
+
+/// Require current provenance for every assembly body, including glue.
+/// The caller supplies a snapshot of the selected bodies, not a log of all
+/// results. This predicate neither marks leaves as verified nor accepts a root.
+pub fn assemblable_for_plan(
+    nodes: &[AssemblyNode<'_>],
+    current: PlanRevision<'_>,
+    body_revisions: &HashMap<&str, PlanRevision<'_>>,
+) -> BTreeSet<String> {
+    if current.generation == 0
+        || current.plan_sha256.len() != 64
+        || !current
+            .plan_sha256
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
+        return BTreeSet::new();
+    }
+    evaluate(nodes, |id| body_revisions.get(id) == Some(&current))
+}
+
 /// The retired `assemblable_nodes` predicate over one task: a
 /// node is assemblable when it carries an assembly body, every dependency is
 /// assemblable, its status matches its child shape (children → DECOMPOSED,
@@ -18,18 +46,25 @@ pub struct AssemblyNode<'a> {
 /// to empty. Process all edges, including shared children, even when a
 /// prerequisite is blocked. An iterative topological pass also bounds stack use.
 pub fn assemblable_set(nodes: &[AssemblyNode<'_>]) -> BTreeSet<String> {
+    evaluate(nodes, |_| true)
+}
+
+fn evaluate(nodes: &[AssemblyNode<'_>], current: impl Fn(&str) -> bool) -> BTreeSet<String> {
     let ids: HashMap<_, _> = nodes
         .iter()
         .enumerate()
         .map(|(i, n)| (n.node_id, i))
         .collect();
-    if ids.len() != nodes.len() {
+    if ids.len() != nodes.len() || ids.contains_key("") {
         return BTreeSet::new();
     }
     let mut parents = vec![Vec::new(); nodes.len()];
     let mut pending = vec![0usize; nodes.len()];
     let mut has_children = vec![false; nodes.len()];
-    let mut ready: Vec<_> = nodes.iter().map(|n| n.has_assembly_body).collect();
+    let mut ready: Vec<_> = nodes
+        .iter()
+        .map(|n| n.has_assembly_body && current(n.node_id))
+        .collect();
     for (i, node) in nodes.iter().enumerate() {
         let mut deps = BTreeSet::new();
         for dep in node.depends_on {
@@ -50,7 +85,11 @@ pub fn assemblable_set(nodes: &[AssemblyNode<'_>]) -> BTreeSet<String> {
             pending[index] += 1;
             has_children[index] = true;
         }
+        let mut shared = BTreeSet::new();
         for child in &node.shared_children {
+            if !shared.insert(*child) {
+                return BTreeSet::new();
+            }
             let Some(&index) = ids.get(child) else {
                 return BTreeSet::new();
             };
