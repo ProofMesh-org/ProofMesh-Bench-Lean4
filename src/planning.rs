@@ -7,7 +7,8 @@
 use crate::assembly::{assemblable_set, AssemblyNode};
 use crate::sha256::{is_valid_sha256_hex, sha256_hex};
 use crate::skeleton::{
-    check_scoped_fragment, expand_skeleton, validate_module_names, visible_lean_source,
+    check_scoped_fragment, contains_placeholder_token, expand_skeleton, validate_module_names,
+    visible_lean_source,
 };
 use crate::{ChildNodeSpec, DomainError};
 
@@ -410,13 +411,6 @@ pub fn build_decomposition_draft(
     })
 }
 
-fn contains_placeholder_token(source: &str) -> Result<bool, DomainError> {
-    let visible = visible_lean_source(source)?;
-    Ok(visible
-        .split(|c: char| !(c.is_alphanumeric() || matches!(c, '_' | '\'' | '!' | '?')))
-        .any(|tok| matches!(tok, "sorry" | "admit" | "sorryAx")))
-}
-
 /// Builds a deterministic `leaf_proof` candidate draft. Rejects `sorry`/`admit`/
 /// `sorryAx` placeholders and scope escapes, and always leaves
 /// `verification_status` as `unverified`.
@@ -430,9 +424,10 @@ pub fn build_leaf_draft(input: &LeafDraftInput) -> Result<DeliveryDraft, DomainE
         input.source.as_ref(),
     )?;
     let imports = validate_module_names(&input.imports)?;
-    if input.frozen_statement.trim().is_empty() || input.proof_body.trim().is_empty() {
+    let visible_statement = visible_lean_source(&input.frozen_statement)?;
+    if visible_statement.trim().is_empty() || input.proof_body.trim().is_empty() {
         return Err(DomainError::BadRequest(
-            "frozen_statement and proof_body must be non-empty".into(),
+            "frozen_statement and proof_body must contain Lean code outside comments".into(),
         ));
     }
     check_scoped_fragment(&input.proof_body, "proof_body", false)?;

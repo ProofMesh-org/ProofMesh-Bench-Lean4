@@ -55,8 +55,67 @@ fn is_ident_boundary_char(ch: char) -> bool {
 /// Mask Lean `-- ...` line comments and nested `/- ... -/` block comments with ASCII spaces,
 /// preserving exact byte offsets and newlines.
 pub fn visible_lean_source(source: &str) -> Result<String, DomainError> {
+    Ok(scan(source)?.visible)
+}
+
+/// Return the byte length of an opaque Lean token. Interpolations contain
+/// executable terms, so the offline planner must not hide them as literals.
+fn literal_len(text: &str, previous: Option<char>) -> Result<usize, DomainError> {
+    let unclosed = || DomainError::BadRequest("unterminated literal or quoted identifier".into());
+    if text.starts_with('«') {
+        return text
+            .find('»')
+            .map(|i| i + '»'.len_utf8())
+            .ok_or_else(unclosed);
+    }
+    let boundary = !previous.is_some_and(is_ident_continue);
+    if boundary && text.starts_with('r') {
+        let hashes = text[1..].bytes().take_while(|&b| b == b'#').count();
+        if text.as_bytes().get(1 + hashes) == Some(&b'"') {
+            let tail = &text[2 + hashes..];
+            let close = format!("\"{}", "#".repeat(hashes));
+            return tail
+                .find(&close)
+                .map(|i| 2 + hashes + i + close.len())
+                .ok_or_else(unclosed);
+        }
+    }
+    let delimiter = match text.as_bytes()[0] {
+        b'"' if previous == Some('!') => {
+            return Err(DomainError::BadRequest(
+                "interpolated strings are unsupported in offline plans".into(),
+            ))
+        }
+        b'"' => b'"',
+        b'\'' if boundary => b'\'',
+        _ => return Ok(0),
+    };
+    let mut escaped = false;
+    for (i, byte) in text.bytes().enumerate().skip(1) {
+        if escaped {
+            escaped = false;
+        } else if byte == b'\\' {
+            escaped = true;
+        } else if byte == delimiter {
+            return Ok(i + 1);
+        }
+    }
+    Err(unclosed())
+}
+
+/// Comments are spaces in both views. The code view also replaces literal
+/// bytes by non-whitespace so quotes cannot create fake holes or empty terms.
+struct LeanSource<'a> {
+    quoted_names: Vec<&'a str>,
+    visible: String,
+    code: String,
+}
+
+fn scan(source: &str) -> Result<LeanSource<'_>, DomainError> {
+    let mut quoted_names = Vec::new();
     let bytes = source.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
+    let mut literals = Vec::new();
     let mut i = 0;
     let mut block_depth: usize = 0;
     let mut in_line_comment = false;
@@ -89,28 +148,6 @@ pub fn visible_lean_source(source: &str) -> Result<String, DomainError> {
             i += 1;
             continue;
         }
-        if i + 2 < bytes.len() && bytes[i] == b'\'' && bytes[i + 1] == b'"' && bytes[i + 2] == b'\''
-        {
-            out.extend_from_slice(&bytes[i..i + 3]);
-            i += 3;
-            continue;
-        }
-        if bytes[i] == b'"' {
-            out.push(b'"');
-            i += 1;
-            while i < bytes.len() {
-                let ch = bytes[i];
-                out.push(ch);
-                i += 1;
-                if ch == b'\\' && i < bytes.len() {
-                    out.push(bytes[i]);
-                    i += 1;
-                } else if ch == b'"' {
-                    break;
-                }
-            }
-            continue;
-        }
         if i + 1 < bytes.len() && bytes[i] == b'-' && bytes[i + 1] == b'-' {
             in_line_comment = true;
             out.extend_from_slice(b"  ");
@@ -128,8 +165,19 @@ pub fn visible_lean_source(source: &str) -> Result<String, DomainError> {
             i += 2;
             continue;
         }
-        out.push(bytes[i]);
-        i += 1;
+        let len = literal_len(&source[i..], source[..i].chars().next_back())?;
+        if len > 0 {
+            if source[i..].starts_with('«') {
+                quoted_names.push(&source[i + '«'.len_utf8()..i + len - '»'.len_utf8()]);
+            }
+            literals.push(i..i + len);
+            out.extend_from_slice(&bytes[i..i + len]);
+            i += len;
+        } else {
+            let width = source[i..].chars().next().unwrap().len_utf8();
+            out.extend_from_slice(&bytes[i..i + width]);
+            i += width;
+        }
     }
 
     if block_depth > 0 {
@@ -137,7 +185,34 @@ pub fn visible_lean_source(source: &str) -> Result<String, DomainError> {
             "unbalanced comment in skeleton".into(),
         ));
     }
-    String::from_utf8(out).map_err(|_| DomainError::BadRequest("invalid UTF-8 in skeleton".into()))
+    let visible = String::from_utf8(out.clone())
+        .map_err(|_| DomainError::BadRequest("invalid UTF-8 in skeleton".into()))?;
+    for range in literals {
+        for b in &mut out[range] {
+            if *b != b'\n' {
+                *b = b'@';
+            }
+        }
+    }
+    let code = String::from_utf8(out)
+        .map_err(|_| DomainError::BadRequest("invalid UTF-8 in skeleton".into()))?;
+    Ok(LeanSource {
+        quoted_names,
+        visible,
+        code,
+    })
+}
+
+/// Detect unregistered placeholder tokens (`sorry`, `admit`, `sorryAx`) outside
+/// Lean comments and string/char literals, while also checking guillemet-quoted
+/// identifiers (`«sorry»`, `«admit»`, `«sorryAx»`).
+pub fn contains_placeholder_token(source: &str) -> Result<bool, DomainError> {
+    let scanned = scan(source)?;
+    Ok(scanned
+        .code
+        .split(|c: char| !is_ident_continue(c))
+        .chain(scanned.quoted_names.iter().copied())
+        .any(|tok| matches!(tok, "sorry" | "admit" | "sorryAx")))
 }
 
 fn match_keyword_at(text: &str, pos: usize, kw: &str) -> bool {
@@ -309,7 +384,8 @@ pub fn expand_skeleton(
         ));
     }
 
-    let visible = visible_lean_source(skeleton_proof)?;
+    let scanned = scan(skeleton_proof)?;
+    let visible = scanned.visible;
     let mut children = Vec::new();
     let mut seen_names = BTreeSet::new();
     let mut replacements: Vec<(usize, usize, String)> = Vec::new();
@@ -418,6 +494,22 @@ pub fn expand_skeleton(
         ));
     }
 
+    // Reject generated child IDs that already occur as identifiers in the
+    // original skeleton or import segments, preventing local name capture
+    // while keeping non-colliding IDs deterministic.
+    let generated_names: BTreeSet<&str> = children.iter().map(|c| c.node_id.as_str()).collect();
+    if let Some(conflict) = scanned
+        .code
+        .split(|ch: char| !is_ident_continue(ch))
+        .chain(scanned.quoted_names.iter().copied())
+        .chain(imports.iter().flat_map(|imp| imp.split('.')))
+        .find(|word| generated_names.contains(word))
+    {
+        return Err(DomainError::BadRequest(format!(
+            "generated child name {conflict} already occurs in skeleton or imports"
+        )));
+    }
+
     let mut glue = String::with_capacity(skeleton_proof.len() + replacements.len() * 24);
     let mut prev = 0;
     for (start, end, repl) in replacements {
@@ -486,28 +578,35 @@ pub fn check_scoped_fragment(code: &str, name: &str, allow_empty: bool) -> Resul
         return Ok(());
     }
 
-    let visible = visible_lean_source(code)
-        .map_err(|_| DomainError::BadRequest(format!("{name}: unbalanced comment in fragment")))?;
+    let scanned = scan(code).map_err(|err| match err {
+        DomainError::BadRequest(msg) => DomainError::BadRequest(format!("{name}: {msg}")),
+    })?;
+    if !allow_empty && scanned.visible.trim().is_empty() {
+        return Err(DomainError::BadRequest(format!(
+            "{name} must contain Lean code outside comments"
+        )));
+    }
     if [
         "ProofMeshHelpers",
         "ProofMesh.Node_",
         "proofMeshRootFrozenContract",
     ]
     .iter()
-    .any(|reserved| visible.contains(reserved))
+    .any(|reserved| scanned.visible.contains(reserved))
     {
         return Err(DomainError::BadRequest(format!(
             "{name}: reserved ProofMesh identifier in fragment"
         )));
     }
 
+    let code_view = &scanned.code;
     let mut depth: i32 = 0;
     let mut previous: Option<&str> = None;
     let mut previous_end: usize = 0;
     let mut pos: usize = 0;
 
-    while pos < visible.len() {
-        let Some(ch) = visible[pos..].chars().next() else {
+    while pos < code_view.len() {
+        let Some(ch) = code_view[pos..].chars().next() else {
             break;
         };
         if ch.is_whitespace() {
@@ -517,7 +616,7 @@ pub fn check_scoped_fragment(code: &str, name: &str, allow_empty: bool) -> Resul
         let token_start = pos;
         if ch.is_alphanumeric() || matches!(ch, '_' | '.' | '\'') {
             pos += ch.len_utf8();
-            while let Some(next_ch) = visible[pos..].chars().next() {
+            while let Some(next_ch) = code_view[pos..].chars().next() {
                 if next_ch.is_alphanumeric() || matches!(next_ch, '_' | '.' | '\'') {
                     pos += next_ch.len_utf8();
                 } else {
@@ -527,7 +626,7 @@ pub fn check_scoped_fragment(code: &str, name: &str, allow_empty: bool) -> Resul
         } else {
             pos += ch.len_utf8();
         }
-        let word = &visible[token_start..pos];
+        let word = &code_view[token_start..pos];
 
         if matches!(previous, Some("namespace") | Some("end"))
             && (word == "ProofMesh" || word.starts_with("ProofMesh."))
@@ -542,7 +641,7 @@ pub fn check_scoped_fragment(code: &str, name: &str, allow_empty: bool) -> Resul
                 previous,
                 None | Some(";") | Some("noncomputable") | Some("public")
             );
-            if !allowed_prev && !visible[previous_end..token_start].contains('\n') {
+            if !allowed_prev && !code_view[previous_end..token_start].contains('\n') {
                 return Err(DomainError::BadRequest(format!(
                     "{name}: block opener must start a command in fragment"
                 )));
@@ -556,7 +655,7 @@ pub fn check_scoped_fragment(code: &str, name: &str, allow_empty: bool) -> Resul
                 )));
             }
         } else if word == "export"
-            || (word == "instance" && !instance_is_local_scoped(&visible, token_start))
+            || (word == "instance" && !instance_is_local_scoped(code_view, token_start))
         {
             return Err(DomainError::BadRequest(format!(
                 "{name}: global instance or export in fragment"

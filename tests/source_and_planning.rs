@@ -295,3 +295,152 @@ fn hardening_string_literal_bypass_sorryax_scope_forged_source_imports_and_prefi
     })
     .is_err());
 }
+
+#[test]
+fn issue_3_rejects_comment_only_frozen_statement_and_proof_body() {
+    let valid = LeafDraftInput {
+        project_id: "alpha".into(),
+        work_id: "leaf-comment".into(),
+        work_version: 1,
+        lease_epoch: 1,
+        request_id: "req-comment-ok".into(),
+        frozen_statement: "theorem t : True /- documented -/".into(),
+        imports: vec!["Init".into()],
+        proof_body: "-- comment\nby trivial".into(),
+        source: None,
+    };
+    assert!(build_leaf_draft(&valid).is_ok());
+
+    for bad_stmt in [
+        "/- later -/",
+        "-- todo",
+        "/- unclosed",
+        "   \n-- only comment\n",
+    ] {
+        let mut input = valid.clone();
+        input.frozen_statement = bad_stmt.into();
+        assert!(
+            build_leaf_draft(&input).is_err(),
+            "expected comment-only frozen_statement rejection: {bad_stmt:?}"
+        );
+    }
+
+    for bad_body in ["/- later -/", "-- todo", "/- nested /- comment -/ -/"] {
+        let mut input = valid.clone();
+        input.proof_body = bad_body.into();
+        assert!(
+            build_leaf_draft(&input).is_err(),
+            "expected comment-only proof_body rejection: {bad_body:?}"
+        );
+    }
+}
+
+#[test]
+fn issue_4_preserves_string_literals_and_blocks_lexer_bypasses() {
+    let base = LeafDraftInput {
+        project_id: "alpha".into(),
+        work_id: "leaf-lex".into(),
+        work_version: 1,
+        lease_epoch: 1,
+        request_id: "req-lex".into(),
+        frozen_statement: "theorem t : True".into(),
+        imports: vec!["Init".into()],
+        proof_body: String::new(),
+        source: None,
+    };
+
+    // Normal string/char literals containing placeholder or scope words must not false-positive.
+    for ok_body in [
+        "by let s := \"sorry\"; trivial",
+        "by let s := \"admit sorryAx end export\"; trivial",
+        "by let r := r#\"-- sorry\"#; trivial",
+        "by let c := '\\''; let q := '\"'; trivial",
+        "by have h' : True := trivial; exact h'",
+    ] {
+        let mut input = base.clone();
+        input.proof_body = ok_body.into();
+        let draft = build_leaf_draft(&input)
+            .unwrap_or_else(|err| panic!("expected literal body to pass ({ok_body}): {err:?}"));
+        assert_eq!(draft.verification_status, "unverified");
+    }
+
+    // Raw strings, guillemet names, escaped quotes, unclosed literals, and interpolations
+    // must never hide real placeholders.
+    for bad_body in [
+        "by have «--» := True; sorry",
+        "by let s := r#\"a\"--\"#; admit",
+        "by let c := '\\\"'; let s := \" --\"; sorry",
+        "by let s := \"unterminated",
+        "by let s := s!\"{sorry}\"; trivial",
+        "by exact «sorryAx» _ false",
+        "by exact «sorry»",
+    ] {
+        let mut input = base.clone();
+        input.proof_body = bad_body.into();
+        assert!(
+            build_leaf_draft(&input).is_err(),
+            "expected lexer bypass rejection: {bad_body}"
+        );
+    }
+}
+
+#[test]
+fn issue_5_rejects_subgoal_name_capture_and_keeps_non_colliding_replay_stable() {
+    let base = DecompositionDraftInput {
+        project_id: "alpha".into(),
+        work_id: "thm-name".into(),
+        work_version: 1,
+        lease_epoch: 1,
+        request_id: "req-name".into(),
+        prefix: "goal".into(),
+        difficulty: "chore".into(),
+        imports: vec!["Init".into()],
+        skeleton_source: String::new(),
+        source: None,
+    };
+
+    // Local `have goal_2` in skeleton collides with generated child ID `goal_2`.
+    let mut local_capture = base.clone();
+    local_capture.skeleton_source = "\
+by
+  have h1 : True := by sorry
+  have goal_2 : True := by trivial
+  have h2 : (1 : Nat) = 1 := by sorry
+  exact h2
+"
+    .into();
+    assert!(build_decomposition_draft(&local_capture).is_err());
+
+    // Hole named `goal_1` itself collides with generated `goal_1`.
+    let mut hole_self_capture = base.clone();
+    hole_self_capture.skeleton_source =
+        "by\n  have goal_1 : True := by sorry\n  exact goal_1\n".into();
+    assert!(build_decomposition_draft(&hole_self_capture).is_err());
+
+    // Import segment matching generated child ID must also be rejected.
+    let mut import_capture = base.clone();
+    import_capture.imports = vec!["Mathlib.goal_1".into()];
+    import_capture.skeleton_source = "by\n  have h1 : True := by sorry\n  exact h1\n".into();
+    assert!(build_decomposition_draft(&import_capture).is_err());
+
+    // Similar non-colliding names (`goal_10`, `goal_2'`, comment `-- goal_2`) remain accepted and deterministic.
+    let mut non_colliding = base;
+    non_colliding.skeleton_source = "\
+by
+  -- comment mentioning goal_2 must not block
+  have goal_10 : True := by trivial
+  have goal_2' : True := by trivial
+  have h1 : True := by sorry
+  have h2 : (1 : Nat) = 1 := by sorry
+  exact h2
+"
+    .into();
+    let d1 = build_decomposition_draft(&non_colliding).expect("non-colliding names should pass");
+    let d2 = build_decomposition_draft(&non_colliding).unwrap();
+    assert_eq!(d1.children[0].node_id, "goal_1");
+    assert_eq!(d1.children[1].node_id, "goal_2");
+    assert_eq!(
+        check_draft_replay(&d1, &d2).unwrap(),
+        ReplayOutcome::IdenticalReplay
+    );
+}
