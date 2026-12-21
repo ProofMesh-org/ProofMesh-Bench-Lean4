@@ -1,5 +1,7 @@
 //! Lean planning primitives. Expansion never authorizes a proof.
 pub mod assembly;
+pub mod planning;
+pub mod sha256;
 pub mod skeleton;
 
 #[derive(Debug, PartialEq, Eq)]
