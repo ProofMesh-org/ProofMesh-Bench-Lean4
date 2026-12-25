@@ -755,3 +755,49 @@ fn planning_381_normalizes_imports_and_c034_parity() {
     }];
     assert!(validate_assembly_graph(&missing_parent).is_err());
 }
+
+#[test]
+fn canonical_protocol_identifier_rejects_traversal_and_leading_punctuation() {
+    let (delivery, expected) = accepted_source();
+    assert!(verify_source(&delivery, &expected).is_ok());
+
+    // Colon-scoped protocol identifiers remain valid.
+    let mut colon_delivery = delivery.clone();
+    colon_delivery.project_id = "proj:lean4".into();
+    colon_delivery.work_id = "work:1.0".into();
+    colon_delivery.delivery_id = "del:001".into();
+    let mut colon_expected = expected.clone();
+    colon_expected.project_id = "proj:lean4".into();
+    colon_expected.delivery_id = "del:001".into();
+    assert!(verify_source(&colon_delivery, &colon_expected).is_ok());
+
+    // Traversal substrings (`..`) and leading non-alphanumeric chars must be rejected.
+    for bad_id in [
+        "..", ".", "a..b", "..escape", ".hidden", "-flag", "_lead", ":lead",
+    ] {
+        let mut bad_delivery = delivery.clone();
+        bad_delivery.project_id = bad_id.into();
+        let mut bad_expected = expected.clone();
+        bad_expected.project_id = bad_id.into();
+        assert!(
+            verify_source(&bad_delivery, &bad_expected).is_err(),
+            "expected verify_source to reject non-canonical project_id: {bad_id:?}"
+        );
+
+        let bad_leaf = build_leaf_draft(&LeafDraftInput {
+            project_id: "alpha".into(),
+            work_id: bad_id.into(),
+            work_version: 1,
+            lease_epoch: 1,
+            request_id: "req-id-check".into(),
+            frozen_statement: "theorem t : True".into(),
+            imports: vec!["Init".into()],
+            proof_body: "by trivial".into(),
+            source: None,
+        });
+        assert!(
+            bad_leaf.is_err(),
+            "expected build_leaf_draft to reject non-canonical work_id: {bad_id:?}"
+        );
+    }
+}
