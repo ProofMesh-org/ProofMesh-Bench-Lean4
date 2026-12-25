@@ -7,8 +7,8 @@
 use crate::assembly::{assemblable_set, AssemblyNode};
 use crate::sha256::{is_valid_sha256_hex, sha256_hex};
 use crate::skeleton::{
-    check_scoped_fragment, contains_placeholder_token, expand_skeleton, validate_module_names,
-    visible_lean_source,
+    check_child_statement_attributes, check_scoped_fragment, contains_placeholder_token,
+    expand_skeleton, validate_module_names, visible_lean_source,
 };
 use crate::{ChildNodeSpec, DomainError};
 
@@ -299,6 +299,10 @@ pub fn build_decomposition_draft(
         ));
     }
     check_scoped_fragment(&expanded.glue, "glue_proof", false)?;
+    for child in &expanded.children {
+        check_scoped_fragment(&child.statement, "child statement", false)?;
+        check_child_statement_attributes(&child.statement, "child statement")?;
+    }
 
     // Verify graph invariants: root cannot assemble while any child is OPEN,
     // and becomes assemblable once every child is VERIFIED.
@@ -378,7 +382,7 @@ pub fn build_decomposition_draft(
         json_string_array(&ready_ids),
         children_json.join(","),
         json_escape(&expanded.glue),
-        json_string_array(&input.imports),
+        json_string_array(&imports),
         source_json,
         input.work_version,
     );
