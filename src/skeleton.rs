@@ -58,6 +58,50 @@ pub fn visible_lean_source(source: &str) -> Result<String, DomainError> {
     Ok(scan(source)?.visible)
 }
 
+fn is_hex_slice(bytes: &[u8], start: usize, len: usize) -> bool {
+    let Some(hex) = bytes.get(start..start + len) else {
+        return false;
+    };
+    hex.iter().all(u8::is_ascii_hexdigit)
+}
+
+fn char_literal_len(text: &str) -> usize {
+    let bytes = text.as_bytes();
+    if bytes.first() != Some(&b'\'') {
+        return 0;
+    }
+    let Some(first) = text[1..].chars().next() else {
+        return 0;
+    };
+    if first == '\\' {
+        let Some(&esc) = bytes.get(2) else {
+            return 0;
+        };
+        if esc == b'\n' {
+            return 0;
+        }
+        if esc == b'x' && is_hex_slice(bytes, 3, 2) && bytes.get(5) == Some(&b'\'') {
+            return 6;
+        }
+        if esc == b'u' && is_hex_slice(bytes, 3, 4) && bytes.get(7) == Some(&b'\'') {
+            return 8;
+        }
+        if bytes.get(3) == Some(&b'\'') {
+            return 4;
+        }
+        return 0;
+    }
+    if first == '\'' || first == '\n' {
+        return 0;
+    }
+    let close_idx = 1 + first.len_utf8();
+    if bytes.get(close_idx) == Some(&b'\'') {
+        close_idx + 1
+    } else {
+        0
+    }
+}
+
 /// Return the byte length of an opaque Lean token. Interpolations contain
 /// executable terms, so the offline planner must not hide them as literals.
 fn literal_len(text: &str, previous: Option<char>) -> Result<usize, DomainError> {
@@ -71,7 +115,7 @@ fn literal_len(text: &str, previous: Option<char>) -> Result<usize, DomainError>
     let boundary = !previous.is_some_and(is_ident_continue);
     if boundary && text.starts_with('r') {
         let hashes = text[1..].bytes().take_while(|&b| b == b'#').count();
-        if text.as_bytes().get(1 + hashes) == Some(&b'"') {
+        if hashes >= 1 && text.as_bytes().get(1 + hashes) == Some(&b'"') {
             let tail = &text[2 + hashes..];
             let close = format!("\"{}", "#".repeat(hashes));
             return tail
@@ -80,27 +124,26 @@ fn literal_len(text: &str, previous: Option<char>) -> Result<usize, DomainError>
                 .ok_or_else(unclosed);
         }
     }
-    let delimiter = match text.as_bytes()[0] {
-        b'"' if previous == Some('!') => {
-            return Err(DomainError::BadRequest(
-                "interpolated strings are unsupported in offline plans".into(),
-            ))
+    match text.as_bytes()[0] {
+        b'"' if previous == Some('!') => Err(DomainError::BadRequest(
+            "interpolated strings are unsupported in offline plans".into(),
+        )),
+        b'"' => {
+            let mut escaped = false;
+            for (i, byte) in text.bytes().enumerate().skip(1) {
+                if escaped {
+                    escaped = false;
+                } else if byte == b'\\' {
+                    escaped = true;
+                } else if byte == b'"' {
+                    return Ok(i + 1);
+                }
+            }
+            Err(unclosed())
         }
-        b'"' => b'"',
-        b'\'' if boundary => b'\'',
-        _ => return Ok(0),
-    };
-    let mut escaped = false;
-    for (i, byte) in text.bytes().enumerate().skip(1) {
-        if escaped {
-            escaped = false;
-        } else if byte == b'\\' {
-            escaped = true;
-        } else if byte == delimiter {
-            return Ok(i + 1);
-        }
+        b'\'' if boundary => Ok(char_literal_len(text)),
+        _ => Ok(0),
     }
-    Err(unclosed())
 }
 
 /// Comments are spaces in both views. The code view also replaces literal
@@ -163,6 +206,20 @@ fn scan(source: &str) -> Result<LeanSource<'_>, DomainError> {
             block_depth = 1;
             out.extend_from_slice(b"  ");
             i += 2;
+            // Mirror Lean 4 `Lean/Parser/Basic.lean:578-585`: depth-0 `/-` always consumes
+            // the 3rd character before entering `finishCommentBlock 1`, preserving exact
+            // UTF-8 byte offsets and newlines.
+            let Some(third) = source[i..].chars().next() else {
+                return Err(DomainError::BadRequest(
+                    "unbalanced comment in skeleton".into(),
+                ));
+            };
+            if third == '\n' {
+                out.push(b'\n');
+            } else {
+                out.resize(out.len() + third.len_utf8(), b' ');
+            }
+            i += third.len_utf8();
             continue;
         }
         let len = literal_len(&source[i..], source[..i].chars().next_back())?;
@@ -367,9 +424,9 @@ pub fn expand_skeleton(
     imports: &[String],
     id_prefix: &str,
 ) -> Result<ExpandedSkeleton, DomainError> {
-    if !matches!(default_difficulty, "chore" | "normal") {
+    if !matches!(default_difficulty, "hard" | "chore" | "normal") {
         return Err(DomainError::BadRequest(
-            "default_difficulty must be chore or normal".into(),
+            "default_difficulty must be hard, normal, or chore".into(),
         ));
     }
     if skeleton_proof.trim().is_empty() || skeleton_proof.len() > MAX_SKELETON_BYTES {
@@ -460,12 +517,14 @@ pub fn expand_skeleton(
             ));
         }
 
+        let raw_statement = &skeleton_proof[after_colon..assign_start];
         let statement = visible[after_colon..assign_start].trim();
         if statement.is_empty() {
             return Err(DomainError::BadRequest(
                 "empty skeleton hole proposition".into(),
             ));
         }
+        check_child_statement_attributes(raw_statement, "child statement")?;
         let node_id = format!("{id_prefix}_{}", children.len() + 1);
         children.push(ChildNodeSpec {
             node_id: node_id.clone(),
@@ -528,41 +587,121 @@ pub fn expand_skeleton(
     Ok(ExpandedSkeleton { children, glue })
 }
 
-/// `local` anywhere in the current command prefix scopes the instance
-/// (`local instance`, `local noncomputable instance`, ...), mirroring
-/// `proofmesh/guard.py::_instance_is_local_scoped`.
-fn instance_is_local_scoped(visible: &str, token_start: usize) -> bool {
-    let cut = visible[..token_start]
-        .rfind([';', '\n'])
-        .map(|idx| idx + 1)
-        .unwrap_or(0);
-    let prefix = &visible[cut..token_start];
-    let mut start = 0;
-    while let Some(rel) = prefix[start..].find("local") {
-        let lo = start + rel;
-        let hi = lo + "local".len();
-        let before_ok = lo == 0
-            || !prefix[..lo]
-                .chars()
-                .next_back()
-                .is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '\'');
-        let after_ok = hi == prefix.len()
-            || !prefix[hi..]
-                .chars()
-                .next()
-                .is_some_and(|c| c.is_alphanumeric() || c == '_' || c == '\'');
-        if before_ok && after_ok {
-            return true;
-        }
-        start = hi;
-    }
-    false
+const SCOPE_DECL_KEYWORDS: &[&str] = &[
+    "def",
+    "abbrev",
+    "theorem",
+    "lemma",
+    "instance",
+    "structure",
+    "inductive",
+    "class",
+    "open",
+    "export",
+    "protected",
+    "mutual",
+    "private",
+    "scoped",
+    "local",
+    "noncomputable",
+    "namespace",
+    "section",
+    "end",
+    "example",
+    "deriving",
+    "universe",
+];
+
+fn is_valid_scope_decl(name: &str) -> bool {
+    !name.is_empty()
+        && name.split('.').all(|part| {
+            let mut chars = part.chars();
+            chars.next().is_some_and(|c| c.is_ascii_alphabetic())
+                && chars.all(|c| c.is_alphanumeric() || c == '_')
+        })
 }
 
-/// Validate a member-supplied Lean fragment (`proof_body`, `helpers`, `glue_proof`)
-/// for size, comment balance, reserved ProofMesh identifiers, block scoping, and
-/// forbidden global `export` / non-`local` `instance` declarations, matching
-/// `proofmesh/guard.py::check_scoped_fragment` and `proofmesh/service.py::scoped_fragment`.
+fn scope_line_tokens(trimmed: &str) -> Vec<(usize, usize, &str)> {
+    let mut tokens = Vec::new();
+    let mut start: Option<usize> = None;
+    for (idx, ch) in trimmed.char_indices() {
+        let is_tok = ch.is_alphanumeric() || matches!(ch, '_' | '\'' | '.');
+        match (start, is_tok) {
+            (None, true) => start = Some(idx),
+            (Some(s), false) => {
+                tokens.push((s, idx, &trimmed[s..idx]));
+                start = None;
+            }
+            _ => {}
+        }
+    }
+    if let Some(s) = start {
+        tokens.push((s, trimmed.len(), &trimmed[s..]));
+    }
+    tokens
+}
+
+fn local_instance_head(trimmed: &str, tokens: &[(usize, usize, &str)]) -> Option<usize> {
+    let ws_only = |lo: usize, hi: usize| trimmed[lo..hi].chars().all(char::is_whitespace);
+    let &(s0, e0, w0) = tokens.first()?;
+    if s0 != 0 {
+        return None;
+    }
+    let &(s1, e1, w1) = tokens.get(1)?;
+    if !ws_only(e0, s1) {
+        return None;
+    }
+    if w0 == "local" && w1 == "instance" {
+        return Some(1);
+    }
+    if matches!(
+        (w0, w1),
+        ("local", "noncomputable") | ("noncomputable", "local")
+    ) {
+        let &(s2, _, w2) = tokens.get(2)?;
+        if w2 == "instance" && ws_only(e1, s2) {
+            return Some(2);
+        }
+    }
+    None
+}
+
+fn is_executor_reserved(word: &str) -> bool {
+    let mut parts = word.split('.');
+    parts.any(|seg| seg.starts_with("proofMeshExecutorExpectedType"))
+}
+
+fn has_extra_decl_keyword(tokens: &[(usize, usize, &str)], head: usize) -> bool {
+    let mut tail = tokens[head + 1..].iter();
+    tail.any(|&(_, _, word)| SCOPE_DECL_KEYWORDS.contains(&word))
+}
+
+fn is_open_scoped(trimmed: &str, tokens: &[(usize, usize, &str)], idx: usize) -> bool {
+    if idx == 0 {
+        return false;
+    }
+    let (_, prev_end, prev_word) = tokens[idx - 1];
+    let (tok_start, _, _) = tokens[idx];
+    let gap = &trimmed[prev_end..tok_start];
+    prev_word == "open" && gap.chars().all(char::is_whitespace)
+}
+
+/// Reject Lean attributes (`@[...]`, including `@[simp]`) inside a child
+/// proposition statement (`NB-J2-01`).
+pub fn check_child_statement_attributes(stmt: &str, label: &str) -> Result<(), DomainError> {
+    if stmt.contains("@[") {
+        return Err(DomainError::BadRequest(format!(
+            "{label} cannot contain Lean attributes (`@[...]`)"
+        )));
+    }
+    Ok(())
+}
+
+/// Validate a member-supplied Lean fragment (`proof_body`, `helpers`, `glue_proof`,
+/// `child statement`) for size, comment balance, reserved ProofMesh identifiers,
+/// line-oriented frame-stack block scoping matching `pm-executor/src/scope.rs`,
+/// and forbidden declarations (`private`, `protected`, `mutual`, `export`,
+/// standalone `scoped`, non-`local` `instance`).
 pub fn check_scoped_fragment(code: &str, name: &str, allow_empty: bool) -> Result<(), DomainError> {
     if code.len() > MAX_PROOF_BYTES {
         return Err(DomainError::BadRequest(format!(
@@ -598,77 +737,102 @@ pub fn check_scoped_fragment(code: &str, name: &str, allow_empty: bool) -> Resul
             "{name}: reserved ProofMesh identifier in fragment"
         )));
     }
-
-    let code_view = &scanned.code;
-    let mut depth: i32 = 0;
-    let mut previous: Option<&str> = None;
-    let mut previous_end: usize = 0;
-    let mut pos: usize = 0;
-
-    while pos < code_view.len() {
-        let Some(ch) = code_view[pos..].chars().next() else {
-            break;
-        };
-        if ch.is_whitespace() {
-            pos += ch.len_utf8();
-            continue;
-        }
-        let token_start = pos;
-        if ch.is_alphanumeric() || matches!(ch, '_' | '.' | '\'') {
-            pos += ch.len_utf8();
-            while let Some(next_ch) = code_view[pos..].chars().next() {
-                if next_ch.is_alphanumeric() || matches!(next_ch, '_' | '.' | '\'') {
-                    pos += next_ch.len_utf8();
-                } else {
-                    break;
-                }
-            }
-        } else {
-            pos += ch.len_utf8();
-        }
-        let word = &code_view[token_start..pos];
-
-        if matches!(previous, Some("namespace") | Some("end"))
-            && (word == "ProofMesh" || word.starts_with("ProofMesh."))
-        {
-            return Err(DomainError::BadRequest(format!(
-                "{name}: reserved ProofMesh identifier in fragment"
-            )));
-        }
-
-        if matches!(word, "namespace" | "section" | "mutual") {
-            let allowed_prev = matches!(
-                previous,
-                None | Some(";") | Some("noncomputable") | Some("public")
-            );
-            if !allowed_prev && !code_view[previous_end..token_start].contains('\n') {
-                return Err(DomainError::BadRequest(format!(
-                    "{name}: block opener must start a command in fragment"
-                )));
-            }
-            depth += 1;
-        } else if word == "end" {
-            depth -= 1;
-            if depth < 0 {
-                return Err(DomainError::BadRequest(format!(
-                    "{name}: unbalanced 'end' escapes enclosing scope"
-                )));
-            }
-        } else if word == "export"
-            || (word == "instance" && !instance_is_local_scoped(code_view, token_start))
-        {
-            return Err(DomainError::BadRequest(format!(
-                "{name}: global instance or export in fragment"
-            )));
-        }
-
-        previous = Some(word);
-        previous_end = pos;
+    let mut quoted = scanned.quoted_names.iter().copied();
+    if quoted.any(is_executor_reserved) {
+        return Err(DomainError::BadRequest(format!(
+            "{name}: reserved ProofMesh identifier in fragment"
+        )));
     }
 
-    if depth != 0 {
+    let mut stack: Vec<&str> = Vec::new();
+    for line in scanned.code.lines() {
+        let trimmed = line.trim();
+        let mut fields = trimmed.split_whitespace();
+        let Some(first) = fields.next() else {
+            continue;
+        };
+        let tokens = scope_line_tokens(trimmed);
+        let allowed_instance_head = local_instance_head(trimmed, &tokens);
+        if allowed_instance_head.is_some_and(|head| has_extra_decl_keyword(&tokens, head)) {
+            return Err(DomainError::BadRequest(format!(
+                "{name}: extra declaration keyword on local instance line"
+            )));
+        }
+        for (idx, &(_, _, word)) in tokens.iter().enumerate() {
+            match word {
+                "namespace" | "section" | "end" if idx != 0 || first != word => {
+                    return Err(DomainError::BadRequest(format!(
+                        "{name}: `{word}` must appear at start of line in fragment"
+                    )));
+                }
+                "private" | "mutual" | "protected" | "export" => {
+                    return Err(DomainError::BadRequest(format!(
+                        "{name}: `{word}` is not allowed in fragment"
+                    )));
+                }
+                "scoped" if !is_open_scoped(trimmed, &tokens, idx) => {
+                    return Err(DomainError::BadRequest(format!(
+                        "{name}: only `open scoped` is allowed, not standalone `scoped`"
+                    )));
+                }
+                "instance" if allowed_instance_head != Some(idx) => {
+                    return Err(DomainError::BadRequest(format!(
+                        "{name}: only `local instance` is allowed, not global `instance`"
+                    )));
+                }
+                w if is_executor_reserved(w) => {
+                    return Err(DomainError::BadRequest(format!(
+                        "{name}: reserved executor identifier `{w}` in fragment"
+                    )));
+                }
+                _ => {}
+            }
+        }
+        match first {
+            "namespace" | "section" => {
+                let frame_name = fields.next().unwrap_or("");
+                let is_ns = first == "namespace";
+                if frame_name == "ProofMesh" || frame_name.starts_with("ProofMesh.") {
+                    return Err(DomainError::BadRequest(format!(
+                        "{name}: reserved ProofMesh identifier in fragment"
+                    )));
+                }
+                if stack.len() >= 120
+                    || fields.next().is_some()
+                    || (is_ns && frame_name.is_empty())
+                    || (!frame_name.is_empty() && !is_valid_scope_decl(frame_name))
+                {
+                    return Err(DomainError::BadRequest(format!(
+                        "{name}: invalid `{first}` block header in fragment"
+                    )));
+                }
+                stack.push(frame_name);
+            }
+            "end" => {
+                let end_name = fields.next();
+                if end_name.is_some_and(|n| n == "ProofMesh" || n.starts_with("ProofMesh.")) {
+                    return Err(DomainError::BadRequest(format!(
+                        "{name}: reserved ProofMesh identifier in fragment"
+                    )));
+                }
+                let Some(expected) = stack.pop() else {
+                    return Err(DomainError::BadRequest(format!(
+                        "{name}: unbalanced 'end' escapes enclosing scope"
+                    )));
+                };
+                if end_name.is_some_and(|n| n != expected) || fields.next().is_some() {
+                    return Err(DomainError::BadRequest(format!(
+                        "{name}: mismatched or malformed `end` in fragment"
+                    )));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    if !stack.is_empty() {
         return Err(DomainError::BadRequest(format!(
-            "{name}: unclosed section/namespace/mutual block in fragment"
+            "{name}: unclosed section/namespace block in fragment"
         )));
     }
     Ok(())

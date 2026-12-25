@@ -4,11 +4,11 @@
 //! never authorize a formal proof, never modify source evidence levels, and
 //! never write to ProofMesh databases.
 
-use crate::assembly::{assemblable_set, AssemblyNode};
+use crate::assembly::{assemblable_set, validate_assembly_graph, AssemblyNode};
 use crate::sha256::{is_valid_sha256_hex, sha256_hex};
 use crate::skeleton::{
-    check_scoped_fragment, contains_placeholder_token, expand_skeleton, validate_module_names,
-    visible_lean_source,
+    check_child_statement_attributes, check_scoped_fragment, contains_placeholder_token,
+    expand_skeleton, validate_module_names, visible_lean_source,
 };
 use crate::{ChildNodeSpec, DomainError};
 
@@ -104,10 +104,13 @@ pub enum ReplayOutcome {
 }
 
 fn valid_id(s: &str) -> bool {
-    (1..=128).contains(&s.len())
-        && !matches!(s, "." | "..")
-        && s.bytes()
-            .all(|c| c.is_ascii_alphanumeric() || b"-_:.".contains(&c))
+    let bytes = s.as_bytes();
+    (1..=128).contains(&bytes.len())
+        && bytes[0].is_ascii_alphanumeric()
+        && !s.contains("..")
+        && bytes
+            .iter()
+            .all(|c| c.is_ascii_alphanumeric() || b"-_:.".contains(c))
 }
 
 fn is_valid_lean_prefix(prefix: &str) -> bool {
@@ -299,6 +302,10 @@ pub fn build_decomposition_draft(
         ));
     }
     check_scoped_fragment(&expanded.glue, "glue_proof", false)?;
+    for child in &expanded.children {
+        check_scoped_fragment(&child.statement, "child statement", false)?;
+        check_child_statement_attributes(&child.statement, "child statement")?;
+    }
 
     // Verify graph invariants: root cannot assemble while any child is OPEN,
     // and becomes assemblable once every child is VERIFIED.
@@ -337,11 +344,13 @@ pub fn build_decomposition_draft(
             has_assembly_body: true,
         });
     }
+    validate_assembly_graph(&open_nodes).map_err(DomainError::BadRequest)?;
     if !assemblable_set(&open_nodes).is_empty() {
         return Err(DomainError::BadRequest(
             "decomposition graph became assemblable before children verified".into(),
         ));
     }
+    validate_assembly_graph(&verified_nodes).map_err(DomainError::BadRequest)?;
     let ready_when_verified = assemblable_set(&verified_nodes);
     if ready_when_verified.len() != expanded.children.len() + 1 {
         return Err(DomainError::BadRequest(
@@ -378,7 +387,7 @@ pub fn build_decomposition_draft(
         json_string_array(&ready_ids),
         children_json.join(","),
         json_escape(&expanded.glue),
-        json_string_array(&input.imports),
+        json_string_array(&imports),
         source_json,
         input.work_version,
     );
